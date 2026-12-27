@@ -1,6 +1,14 @@
-# Blood link checker
+# reyd link checker
 
-A Markdown link checker written in [Blood](https://github.com/anomalyco/blood). It scans Markdown files for broken links, supports per-file ignore rules, and writes a JSON report.
+The `reyd` package is a Markdown link checker written in [Blood](https://github.com/anomalyco/blood). It scans Markdown files for broken links, supports per-file ignore rules, and writes a JSON report.
+
+## Features
+
+- Detects Markdown links, images, reference definitions, HTML anchors/images, and plain HTTP(S) URLs.
+- Validates relative file links and Markdown heading anchors.
+- Checks HTTP URLs concurrently with connection timeouts and retries.
+- Supports per-file URL ignore rules and file/directory skip names.
+- Writes structured JSON errors for HTTP, network, missing-file, and missing-anchor failures.
 
 ## Requirements
 
@@ -12,7 +20,7 @@ Install Blood with the official installer:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh
+sh install.sh --version 0.0.25
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
@@ -31,7 +39,7 @@ blood run -- . --recursive \
   --output report.json
 ```
 
-The command exits with status `1` when broken links are found and status `2` for invalid arguments or input errors.
+The command exits with status `1` when broken links are found and status `2` for invalid arguments or input errors. HTTP checks run eight at a time with two retries.
 
 ### Options
 
@@ -43,7 +51,7 @@ The command exits with status `1` when broken links are found and status `2` for
 - `--skip-files`: comma-separated file and directory names to skip. `.git`, `.blood`, `node_modules`, and `target` are always skipped.
 - `-h`, `--help`: show usage.
 
-Relative links, fragments, and non-HTTP schemes are not requested. Markdown links, HTML anchors, and plain HTTP(S) URLs are detected and deduplicated.
+Non-HTTP schemes such as `mailto:` are skipped. Relative links are resolved from the Markdown file’s directory, and `#anchor` links are checked against ATX headings.
 
 ## Ignore rules
 
@@ -68,7 +76,10 @@ Relative links, fragments, and non-HTTP schemes are not requested. Markdown link
         {
           "url": "https://example.com/broken",
           "status": 404,
-          "error": "",
+          "error": {
+            "kind": "http-status",
+            "message": "HTTP 404"
+          },
           "link_type": "markdown",
           "text": "Broken link"
         }
@@ -83,6 +94,8 @@ Relative links, fragments, and non-HTTP schemes are not requested. Markdown link
 }
 ```
 
+`error` is `null` for successful checks. Local failures use kinds such as `missing-file`, `missing-anchor`, `io`, `network`, `timeout`, and `invalid-response`.
+
 ## GitHub Action
 
-`.github/workflows/link-checker.yml` installs Blood, runs the checker on pushes, pull requests, and a daily schedule, uploads the JSON report, and fails when broken links are found.
+The [root workflow](../.github/workflows/link-checker.yml) installs Blood, runs `blood check`, `blood lint`, `blood test`, and a native build, scans the repository with the built binary, uploads the JSON report, and fails when broken links are found.

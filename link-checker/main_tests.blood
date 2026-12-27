@@ -1,4 +1,4 @@
-namespace link_checker
+namespace reyd
 
 test "parses skip statuses" {
     let .Some(values) = parse_u64_list("404, 500,502") else { assert false; return }
@@ -21,6 +21,13 @@ test "cleans URLs" {
     assert clean_url("<https://example.com>") == "https://example.com"
 }
 
+test "slugifies headings" {
+    assert slugify("Hello, World!") == "hello-world"
+    let slugs = heading_slugs("# Hello, World!\n## Second Section\n")
+    assert slugs.contains("hello-world")
+    assert slugs.contains("second-section")
+}
+
 test "extracts markdown html and plain links" {
     let links = extract_links("[ok](https://example.com) <a href=\"https://example.org\">x</a> https://plain.example.com")
     assert links.len() == 3
@@ -30,6 +37,25 @@ test "extracts markdown html and plain links" {
     assert links[1].link_type == "html-anchor"
     assert links[2].url == "https://plain.example.com"
     assert links[2].link_type == "plain-url"
+}
+
+test "extracts images and reference links" {
+    let text = "![logo](logo.png)\n[ref]: https://example.com/ref\n[link][ref]\n<img src=\"https://example.org/img.png\">"
+    let links = extract_links(text)
+    assert links.len() == 3
+    assert links[0].url == "logo.png"
+    assert links[0].link_type == "image"
+    assert links[1].url == "https://example.com/ref"
+    assert links[1].link_type == "reference"
+    assert links[2].url == "https://example.org/img.png"
+    assert links[2].link_type == "html-image"
+}
+
+test "keeps reference definitions on their line" {
+    let links = extract_links("[ok](b.md)\n[id]: https://example.com/ref\n")
+    assert links.len() == 2
+    assert links[1].url == "https://example.com/ref"
+    assert links[1].text == "id"
 }
 
 test "deduplicates links" {
@@ -55,6 +81,39 @@ test "loads ignore rules" {
         assert rules.contains("README.md")
         assert rules.get("README.md")?.contains("https://example.com")
     }
+}
+
+test "checks relative files and anchors" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/docs")?
+        std.sys.write_text("/docs/a.md", "# A")?
+        std.sys.write_text("/docs/b.md", "# Target Section")?
+        let slugs = heading_slugs("# A")
+        assert !check_local_link("/docs/a.md", slugs, "b.md").broken
+        assert !check_local_link("/docs/a.md", slugs, "b.md#target-section").broken
+        assert !check_local_link("/docs/a.md", slugs, "#a").broken
+        assert check_local_link("/docs/a.md", slugs, "#missing").broken
+        let missing = check_local_link("/docs/a.md", slugs, "missing.md")
+        assert missing.broken
+        let .Some(error) = missing.error else { assert false; return }
+        assert error.kind == "missing-file"
+    }
+}
+
+test "configures curl retries" {
+    let cmd = make_curl_command("https://example.com")
+    assert cmd.args.contains("--retry")
+    assert cmd.args.contains("--retry-delay")
+}
+
+test "reports structured HTTP errors" {
+    let .Some(statuses) = parse_u64_list("404") else { assert false; return }
+    let output = std.sys.Output { status: .Code { code: 0 }, stdout: "404", stderr: "" }
+    let result = result_from_output(output, statuses)
+    assert result.broken
+    let .Some(error) = result.error else { assert false; return }
+    assert error.kind == "http-status"
+    assert error.message == "HTTP 404"
 }
 
 test "encodes a JSON report" {
