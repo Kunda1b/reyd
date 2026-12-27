@@ -1,10 +1,16 @@
-namespace link_checker
+namespace reyd
+
+@derive(std.Json)
+pub struct CheckError {
+    pub kind: str
+    pub message: str
+}
 
 @derive(std.Json)
 pub struct BrokenLink {
     pub url: str
     pub status: Option<u64>
-    pub error: str
+    pub error: Option<CheckError>
     pub link_type: str
     pub text: str
 }
@@ -35,6 +41,12 @@ pub struct Link {
     pub link_type: str
 }
 
+pub struct HtmlSpec {
+    pub tag: str
+    pub attr: str
+    pub link_type: str
+}
+
 pub struct Options {
     pub path: str = "."
     pub recursive: bool = false
@@ -48,7 +60,31 @@ pub struct Options {
 pub struct CheckResult {
     pub broken: bool
     pub status: Option<u64>
-    pub error: str
+    pub error: Option<CheckError>
+}
+
+fn ok_result() -> CheckResult {
+    CheckResult { broken: false, status: .None, error: .None }
+}
+
+fn error_result(kind: str, message: str) -> CheckResult {
+    CheckResult {
+        broken: true,
+        status: .None,
+        error: .Some(CheckError { kind: kind.clone(), message: message.clone() }),
+    }
+}
+
+fn status_result(status: u64, broken: bool) -> CheckResult {
+    CheckResult {
+        broken,
+        status: .Some(status),
+        error: if broken {
+            .Some(CheckError { kind: "http-status", message: "HTTP ${status}" })
+        } else {
+            .None
+        },
+    }
 }
 
 pub fn parse_args(args: Vec<str>) -> Options {
@@ -132,6 +168,27 @@ fn add_link(mut links: Vec<Link>, mut seen: Set<str>, url: str, text: str, link_
     links.push(Link { url: url.clone(), text: text.clone(), link_type: link_type.clone() })
 }
 
+fn extract_html(mut links: Vec<Link>, mut seen: Set<str>, text: str, spec: HtmlSpec) {
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        if std.text.matches_at(text, i, spec.tag) {
+            let start = text.find_from(spec.attr, i + spec.tag.len()) ?? n
+            if start < n {
+                let value_start = start + spec.attr.len()
+                let end = text.find_from("\"", value_start) ?? n
+                if end < n {
+                    let url = clean_url(slice_str(text, value_start, end))
+                    add_link(mut links, mut seen, url, "", spec.link_type)
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+}
+
 pub fn extract_links(text: str) -> Vec<Link> {
     let links: Vec<Link> = []
     let seen = Set.new<str>()
@@ -146,7 +203,8 @@ pub fn extract_links(text: str) -> Vec<Link> {
                 if end < n {
                     let label = slice_str(text, i + 1, marker)
                     let url = clean_url(slice_str(text, marker + 2, end))
-                    add_link(mut links, mut seen, url, label.trim().clone(), "markdown")
+                    let link_type = if i > 0u64 && text.byte(i - 1) == '!' { "image" } else { "markdown" }
+                    add_link(mut links, mut seen, url, label.trim().clone(), link_type)
                     i = end + 1
                     continue
                 }
@@ -155,25 +213,30 @@ pub fn extract_links(text: str) -> Vec<Link> {
         i += 1
     }
 
-    i = 0u64
+    let i = 0u64
     while i < n {
-        if std.text.matches_at(text, i, "<a ") {
-            let href = text.find_from("href=\"", i + 3) ?? n
-            if href < n {
-                let start = href + 6
-                let end = text.find_from("\"", start) ?? n
-                if end < n {
-                    let url = clean_url(slice_str(text, start, end))
-                    add_link(mut links, mut seen, url, "", "html-anchor")
-                    i = end + 1
-                    continue
-                }
+        if text.byte(i) == '[' && (i == 0u64 || text.byte(i - 1) == '\n') {
+            let line_end = text.find_from("\n", i) ?? n
+            let marker = text.find_from("]:", i + 1) ?? n
+            if marker < line_end {
+                let start = marker + 2
+                while start < n && (text.byte(start) == ' ' || text.byte(start) == '\t') { start += 1 }
+                let end = start
+                while end < n && !is_url_delimiter(text.byte(end)) { end += 1 }
+                let url = clean_url(slice_str(text, start, end))
+                let id = slice_str(text, i + 1, marker)
+                add_link(mut links, mut seen, url, id, "reference")
+                i = end
+                continue
             }
         }
         i += 1
     }
 
-    i = 0u64
+    extract_html(mut links, mut seen, text, HtmlSpec { tag: "<a ", attr: "href=\"", link_type: "html-anchor" })
+    extract_html(mut links, mut seen, text, HtmlSpec { tag: "<img ", attr: "src=\"", link_type: "html-image" })
+
+    let i = 0u64
     while i < n {
         let at = text.find_from("http", i) ?? n
         if at >= n { break }
@@ -192,6 +255,43 @@ pub fn extract_links(text: str) -> Vec<Link> {
 
 fn is_url_delimiter(c: u8) -> bool {
     c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '<' || c == '>' || c == '"' || c == '\'' || c == '`'
+}
+
+fn ascii_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+}
+
+pub fn slugify(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes: [u8] = text
+    for c in bytes {
+        let lower = ascii_lower(c)
+        if (lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9') || lower == '-' || lower == '_' || lower >= 128u8 {
+            out.push_byte(lower)
+        } else if lower == ' ' || lower == '\t' {
+            out.push_byte('-')
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn heading_slugs(text: str) -> Set<str> {
+    let slugs = Set.new<str>()
+    let n = text.len()
+    let line_start = 0u64
+    while line_start < n {
+        let line_end = text.find_from("\n", line_start) ?? n
+        if text.byte(line_start) == '#' {
+            let content = line_start
+            while content < line_end && text.byte(content) == '#' { content += 1 }
+            if content < line_end && text.byte(content) == ' ' {
+                slugs.insert(slugify(slice_str(text, content + 1, line_end).trim()))
+            }
+        }
+        if line_end >= n { break }
+        line_start = line_end + 1
+    }
+    slugs
 }
 
 fn is_markdown(path: str) -> bool {
@@ -240,40 +340,99 @@ pub fn load_ignore_rules(path: str) -> Option<Map<str, Vec<str>>> needs { std.sy
     .Some(rules)
 }
 
-pub fn check_url(url: str, skip_statuses: Vec<u64>) -> CheckResult needs { std.sys.Process } {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return CheckResult { broken: false, status: .None, error: "" }
+fn is_external(url: str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+fn has_scheme(url: str) -> bool {
+    let n = url.len()
+    let i = 0u64
+    while i < n && url.byte(i) != ':' && url.byte(i) != '/' && url.byte(i) != '#' { i += 1 }
+    i < n && url.byte(i) == ':'
+}
+
+fn file_part(url: str) -> str {
+    let at = url.find_from("#", 0) ?? url.len()
+    slice_str(url, 0, at)
+}
+
+fn fragment(url: str) -> Option<str> {
+    let at = url.find_from("#", 0) ?? url.len()
+    if at < url.len() { .Some(slice_str(url, at + 1, url.len())) } else { .None }
+}
+
+pub fn check_local_link(path: str, slugs: Set<str>, url: str) -> CheckResult needs { std.sys.Fs } {
+    if is_external(url) || has_scheme(url) { return ok_result() }
+    if url.starts_with("#") {
+        let anchor = slugify(slice_str(url, 1, url.len()))
+        if slugs.contains(anchor) { return ok_result() }
+        return error_result("missing-anchor", "Anchor not found: ${url}")
     }
+    let target = file_part(url)
+    if target.is_empty() { return ok_result() }
+    let dir = std.path.parent(path) ?? "."
+    let resolved = if target.starts_with("/") {
+        std.path.normalize(target)
+    } else {
+        std.path.normalize(std.path.join(dir, target))
+    }
+    let exists = try { std.sys.Fs.exists(resolved)? } catch {
+        std.sys.IoError { .. } => return error_result("io", "Could not stat ${resolved}")
+    }
+    if !exists { return error_result("missing-file", "File not found: ${resolved}") }
+    if fragment(url) is .Some(value) && is_markdown(resolved) {
+        let target_text = try { std.sys.Fs.read_text(resolved)? } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => return error_result("io", "Could not read ${resolved}")
+        }
+        if !heading_slugs(target_text).contains(slugify(value)) {
+            return error_result("missing-anchor", "Anchor not found: ${url}")
+        }
+    }
+    ok_result()
+}
+
+fn make_curl_command(url: str) -> std.sys.Command {
     let cmd = std.sys.command("curl")
     cmd.args.push("-sS")
     cmd.args.push("-o")
     cmd.args.push("/dev/null")
     cmd.args.push("-w")
     cmd.args.push("%{http_code}")
+    cmd.args.push("--connect-timeout")
+    cmd.args.push("5")
     cmd.args.push("--max-time")
-    cmd.args.push("10")
+    cmd.args.push("20")
+    cmd.args.push("--retry")
+    cmd.args.push("2")
+    cmd.args.push("--retry-delay")
+    cmd.args.push("1")
     cmd.args.push(url.clone())
-    cmd.timeout_ns = 15_000_000_000
-    let output = std.sys.Process.run_status(cmd) ?? std.sys.Output {
-        status: .Unknown,
-        stdout: "",
-        stderr: "curl failed",
-    }
+    cmd.timeout_ns = 70_000_000_000
+    cmd
+}
+
+fn result_from_output(output: std.sys.Output, skip_statuses: Vec<u64>) -> CheckResult {
+    if output.timed_out { return error_result("timeout", "URL check timed out") }
     match output.status {
         .Code { code: 0 } => {
-            let status = std.num.parse_u64(output.stdout.trim()) ?? 0
-            CheckResult {
-                broken: skip_statuses.contains(status),
-                status: .Some(status),
-                error: "",
+            let status = try { std.num.parse_u64(output.stdout.trim())? } catch {
+                std.Malformed { .. } | std.Overflow { .. } => return error_result("invalid-response", "Could not parse HTTP status")
+            }
+            status_result(status, skip_statuses.contains(status))
+        },
+        _ => {
+            let message = output.stderr.trim()
+            if message.is_empty() {
+                error_result("network", "curl failed")
+            } else {
+                error_result("network", message)
             }
         },
-        _ => CheckResult { broken: true, status: .None, error: output.stderr.clone() },
     }
 }
 
 fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("Usage: link-checker [path] [options]\n\nOptions:\n  -r, --recursive       Scan directories recursively\n  -i, --ignore-file JSON Ignore rules JSON file\n  -o, --output FILE     Write JSON report to a file\n  -s, --skip-statuses   Comma-separated statuses treated as broken\n  --skip-files          Comma-separated file and directory names to skip\n  -h, --help            Show this help\n")?
+    std.sys.Stdio.write_out("Usage: reyd [path] [options]\n\nOptions:\n  -r, --recursive       Scan directories recursively\n  -i, --ignore-file JSON Ignore rules JSON file\n  -o, --output FILE     Write JSON report to a file\n  -s, --skip-statuses   Comma-separated statuses treated as broken\n  --skip-files          Comma-separated file and directory names to skip\n  -h, --help            Show this help\n")?
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
@@ -305,17 +464,53 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         for path in files {
             let text = std.sys.Fs.read_text(path) ?? ""
             let links = extract_links(text)
+            let slugs = heading_slugs(text)
             let name = std.path.file_name(path) ?? path.clone()
             let ignored = ignore_rules.get_cloned(name) ?? []
-            let broken: Vec<BrokenLink> = []
+            let external: Vec<Link> = []
+            let commands: Vec<std.sys.Command> = []
             for link in links {
                 if ignored.contains(link.url) { continue }
-                let result = check_url(link.url, skip_statuses)
+                if is_external(link.url) {
+                    external.push(link.clone())
+                    commands.push(make_curl_command(link.url))
+                }
+            }
+            let outputs: Vec<std.sys.Output> = if commands.is_empty() {
+                []
+            } else {
+                try { std.sys.run_batch(commands, 8)? } catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("Could not run URL checks\n")
+                        []
+                    }
+                }
+            }
+            let external_results: Vec<CheckResult> = []
+            for i in 0..external.len() {
+                let output = outputs.get_cloned(i) ?? std.sys.Output {
+                    status: .Unknown,
+                    stdout: "",
+                    stderr: "batch failed",
+                }
+                external_results.push(result_from_output(output, skip_statuses))
+            }
+            let broken: Vec<BrokenLink> = []
+            let external_index = 0u64
+            for link in links {
+                if ignored.contains(link.url) { continue }
+                let result = if is_external(link.url) {
+                    let value = external_results.get_cloned(external_index) ?? error_result("network", "Missing URL result")
+                    external_index += 1
+                    value
+                } else {
+                    check_local_link(path, slugs, link.url)
+                }
                 if result.broken {
                     broken.push(BrokenLink {
                         url: link.url.clone(),
                         status: result.status,
-                        error: result.error,
+                        error: result.error.clone(),
                         link_type: link.link_type.clone(),
                         text: link.text.clone(),
                     })

@@ -1,5 +1,5 @@
 Package {
-    name: "link_checker"
+    name: "reyd"
     version: "0.1.0"
-    entry: "link_checker.main"
+    entry: "reyd.main"
 }

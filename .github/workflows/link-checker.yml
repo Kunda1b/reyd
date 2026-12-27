@@ -8,6 +8,9 @@ on:
   schedule:
     - cron: '0 6 * * *'
 
+permissions:
+  contents: read
+
 jobs:
   check-links:
     runs-on: ubuntu-latest
@@ -32,19 +35,18 @@ jobs:
           blood check
           blood lint
           blood test
-          blood build -o /tmp/link-checker
+          blood build -o /tmp/reyd
 
       - name: Run link checker
         id: link-check
         continue-on-error: true
         run: |
-          cd link-checker
-          blood run -- . \
+          /tmp/reyd . \
             --recursive \
-            --ignore-file ignore_rules.json \
+            --ignore-file link-checker/ignore_rules.json \
             --skip-statuses 404,500,502,503 \
             --skip-files node_modules,target \
-            --output report.json
+            --output link-checker/report.json
 
       - name: Upload report
         if: always()
