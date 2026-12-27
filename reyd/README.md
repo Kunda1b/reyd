@@ -1,6 +1,6 @@
-# reyd link checker
+# reyd
 
-The `reyd` package is a Markdown link checker written in [Blood](https://github.com/anomalyco/blood). It scans Markdown files for broken links, supports per-file ignore rules, and writes a JSON report.
+The `reyd` package is a Blood tool for checking Markdown links. It scans Markdown files for broken links, supports per-file ignore rules, and writes a JSON report.
 
 ## Features
 
@@ -98,4 +98,4 @@ Non-HTTP schemes such as `mailto:` are skipped. Relative links are resolved from
 
 ## GitHub Action
 
-The [root workflow](../.github/workflows/link-checker.yml) installs Blood, runs `blood check`, `blood lint`, `blood test`, and a native build, scans the repository with the built binary, uploads the JSON report, and fails when broken links are found.
+The [reyd workflow](../.github/workflows/reyd.yml) installs Blood, runs `blood check`, `blood lint`, `blood test`, and a native build, scans the repository with the built binary, uploads the JSON report, and fails when broken links are found.

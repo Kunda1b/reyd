@@ -1,4 +1,4 @@
-name: Link Checker
+name: reyd
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  check-links:
+  reyd:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -31,41 +31,41 @@ jobs:
 
       - name: Check Blood package
         run: |
-          cd link-checker
+          cd reyd
           blood check
           blood lint
           blood test
           blood build -o /tmp/reyd
 
-      - name: Run link checker
-        id: link-check
+      - name: Run reyd
+        id: reyd-check
         continue-on-error: true
         run: |
           /tmp/reyd . \
             --recursive \
-            --ignore-file link-checker/ignore_rules.json \
+            --ignore-file reyd/ignore_rules.json \
             --skip-statuses 404,500,502,503 \
             --skip-files node_modules,target \
-            --output link-checker/report.json
+            --output reyd/report.json
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: link-check-report
-          path: link-checker/report.json
+          name: reyd-report
+          path: reyd/report.json
           if-no-files-found: warn
 
       - name: Fail on broken links
         if: always()
         run: |
-          if [ -f link-checker/report.json ] && grep -q '"broken_links": [1-9]' link-checker/report.json; then
+          if [ -f reyd/report.json ] && grep -q '"broken_links": [1-9]' reyd/report.json; then
             echo "Broken links found!"
-            cat link-checker/report.json
+            cat reyd/report.json
             exit 1
           fi
-          if [ "${{ steps.link-check.outcome }}" != "success" ]; then
-            echo "Link checker failed"
+          if [ "${{ steps.reyd-check.outcome }}" != "success" ]; then
+            echo "reyd failed"
             exit 1
           fi
           echo "No broken links."
