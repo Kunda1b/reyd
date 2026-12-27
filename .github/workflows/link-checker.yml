@@ -15,43 +15,55 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
+      - name: Install build dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install requests
+          sudo apt-get update
+          sudo apt-get install -y clang curl
+
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check Blood package
+        run: |
+          cd link-checker
+          blood check
+          blood lint
+          blood test
+          blood build -o /tmp/link-checker
 
       - name: Run link checker
+        id: link-check
+        continue-on-error: true
         run: |
-          python link-checker/link_checker.py . \
+          cd link-checker
+          blood run -- . \
             --recursive \
-            --ignore-file link-checker/ignore_rules.json \
+            --ignore-file ignore_rules.json \
             --skip-statuses 404,500,502,503 \
-            --skip-files "node_modules,target" \
-            -o link-checker/report.json
+            --skip-files node_modules,target \
+            --output report.json
 
       - name: Upload report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: link-check-report
           path: link-checker/report.json
+          if-no-files-found: warn
 
       - name: Fail on broken links
         if: always()
         run: |
-          python - <<'EOF'
-          import json
-          with open('link-checker/report.json') as f:
-              data = json.load(f)
-          if data['summary']['broken_links'] > 0:
-              print('Broken links found!')
-              for f in data['files']:
-                  for b in f['broken_links']:
-                      print(f"  {b['url']} (status: {b['status']})")
-              exit(1)
-          print('No broken links.')
-          EOF
+          if [ -f link-checker/report.json ] && grep -q '"broken_links": [1-9]' link-checker/report.json; then
+            echo "Broken links found!"
+            cat link-checker/report.json
+            exit 1
+          fi
+          if [ "${{ steps.link-check.outcome }}" != "success" ]; then
+            echo "Link checker failed"
+            exit 1
+          fi
+          echo "No broken links."

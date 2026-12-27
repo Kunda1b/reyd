@@ -1,0 +1,339 @@
+namespace link_checker
+
+@derive(std.Json)
+pub struct BrokenLink {
+    pub url: str
+    pub status: Option<u64>
+    pub error: str
+    pub link_type: str
+    pub text: str
+}
+
+@derive(std.Json)
+pub struct FileReport {
+    pub file: str
+    pub broken_links: Vec<BrokenLink>
+}
+
+@derive(Copy, std.Json)
+pub struct Summary {
+    pub total_files: u64
+    pub total_links: u64
+    pub broken_links: u64
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub files: Vec<FileReport>
+    pub summary: Summary
+}
+
+@derive(std.Eq, std.Show)
+pub struct Link {
+    pub url: str
+    pub text: str
+    pub link_type: str
+}
+
+pub struct Options {
+    pub path: str = "."
+    pub recursive: bool = false
+    pub ignore_file: str = ""
+    pub output: str = ""
+    pub skip_statuses: str = "404,500,502,503"
+    pub skip_files: str = ""
+    pub help: bool = false
+}
+
+pub struct CheckResult {
+    pub broken: bool
+    pub status: Option<u64>
+    pub error: str
+}
+
+pub fn parse_args(args: Vec<str>) -> Options {
+    let opts = Options {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args.get_cloned(i) ?? ""
+        if arg == "-r" || arg == "--recursive" {
+            opts.recursive = true
+        } else if arg == "-i" || arg == "--ignore-file" {
+            i += 1
+            if i < args.len() { opts.ignore_file = args.get_cloned(i) ?? "" }
+        } else if arg == "-o" || arg == "--output" {
+            i += 1
+            if i < args.len() { opts.output = args.get_cloned(i) ?? "" }
+        } else if arg == "-s" || arg == "--skip-statuses" {
+            i += 1
+            if i < args.len() { opts.skip_statuses = args.get_cloned(i) ?? "" }
+        } else if arg == "--skip-files" {
+            i += 1
+            if i < args.len() { opts.skip_files = args.get_cloned(i) ?? "" }
+        } else if arg == "-h" || arg == "--help" {
+            opts.help = true
+        } else {
+            opts.path = arg.clone()
+        }
+        i += 1
+    }
+    opts
+}
+
+pub fn parse_u64_list(text: str) -> Option<Vec<u64>> {
+    let values: Vec<u64> = []
+    for part in text.split(",") {
+        let item = part.trim()
+        if item.is_empty() { continue }
+        let value = try { std.num.parse_u64(item)? } catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .None
+        }
+        values.push(value)
+    }
+    .Some(values)
+}
+
+pub fn parse_str_list(text: str) -> Vec<str> {
+    let values: Vec<str> = []
+    for part in text.split(",") {
+        let item = part.trim()
+        if !item.is_empty() { values.push(item.clone()) }
+    }
+    values
+}
+
+fn slice_str(text: str, start: u64, end: u64) -> str {
+    std.text.from_utf8_lossy(text[start..end])
+}
+
+pub fn clean_url(raw: str) -> str {
+    let trimmed = raw.trim()
+    let end = trimmed.len()
+    while end > 0u64 && is_trailing_punctuation(trimmed.byte(end - 1)) { end -= 1 }
+    let cleaned = if end == trimmed.len() {
+        trimmed.clone()
+    } else {
+        slice_str(trimmed, 0, end)
+    }
+    if cleaned.len() >= 2u64 && cleaned.byte(0) == '<' && cleaned.byte(cleaned.len() - 1) == '>' {
+        slice_str(cleaned, 1, cleaned.len() - 1)
+    } else {
+        cleaned.clone()
+    }
+}
+
+fn is_trailing_punctuation(c: u8) -> bool {
+    c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == ')' || c == ']' || c == '}' || c == '"' || c == '\''
+}
+
+fn add_link(mut links: Vec<Link>, mut seen: Set<str>, url: str, text: str, link_type: str) {
+    if url.is_empty() || seen.contains(url) { return }
+    seen.insert(url.clone())
+    links.push(Link { url: url.clone(), text: text.clone(), link_type: link_type.clone() })
+}
+
+pub fn extract_links(text: str) -> Vec<Link> {
+    let links: Vec<Link> = []
+    let seen = Set.new<str>()
+    let n = text.len()
+
+    let i = 0u64
+    while i < n {
+        if text.byte(i) == '[' {
+            let marker = text.find_from("](", i + 1) ?? n
+            if marker < n {
+                let end = text.find_from(")", marker + 2) ?? n
+                if end < n {
+                    let label = slice_str(text, i + 1, marker)
+                    let url = clean_url(slice_str(text, marker + 2, end))
+                    add_link(mut links, mut seen, url, label.trim().clone(), "markdown")
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+
+    i = 0u64
+    while i < n {
+        if std.text.matches_at(text, i, "<a ") {
+            let href = text.find_from("href=\"", i + 3) ?? n
+            if href < n {
+                let start = href + 6
+                let end = text.find_from("\"", start) ?? n
+                if end < n {
+                    let url = clean_url(slice_str(text, start, end))
+                    add_link(mut links, mut seen, url, "", "html-anchor")
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+
+    i = 0u64
+    while i < n {
+        let at = text.find_from("http", i) ?? n
+        if at >= n { break }
+        if std.text.matches_at(text, at, "http://") || std.text.matches_at(text, at, "https://") {
+            let end = at
+            while end < n && !is_url_delimiter(text.byte(end)) { end += 1 }
+            let url = clean_url(slice_str(text, at, end))
+            add_link(mut links, mut seen, url, url, "plain-url")
+            i = end
+        } else {
+            i = at + 4
+        }
+    }
+    links
+}
+
+fn is_url_delimiter(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '<' || c == '>' || c == '"' || c == '\'' || c == '`'
+}
+
+fn is_markdown(path: str) -> bool {
+    let ext = std.path.extension(path) ?? ""
+    ext == "md" || ext == "MD"
+}
+
+fn skip_name(name: str, skip_files: Vec<str>) -> bool {
+    skip_files.contains(name) || name == ".git" || name == ".blood" || name == "node_modules" || name == "target"
+}
+
+fn collect_dir(dir: str, recursive: bool, skip_files: Vec<str>, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        if skip_name(entry.name, skip_files) { continue }
+        let full = std.path.join(dir, entry.name)
+        if entry.kind == .File && is_markdown(full) {
+            out.push(full)
+        } else if entry.kind == .Dir && recursive {
+            collect_dir(full, recursive, skip_files, mut out)?
+        }
+    }
+}
+
+pub fn find_markdown_files(path: str, recursive: bool, skip_files: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    if !std.sys.Fs.exists(path)? { return out }
+    let info = std.sys.Fs.stat(path)?
+    if info.kind == .File {
+        let name = std.path.file_name(path) ?? path.clone()
+        if !skip_name(name, skip_files) && is_markdown(path) { out.push(path.clone()) }
+    } else if info.kind == .Dir {
+        collect_dir(path, recursive, skip_files, mut out)?
+    }
+    out
+}
+
+pub fn load_ignore_rules(path: str) -> Option<Map<str, Vec<str>>> needs { std.sys.Fs } {
+    if path.is_empty() { return .Some(Map.new()) }
+    if !(std.sys.Fs.exists(path) ?? false) { return .Some(Map.new()) }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return .None
+    }
+    let rules = try { std.json.decode<Map<str, Vec<str>>>(text)? } catch {
+        std.json.Bad { .. } => return .None
+    }
+    .Some(rules)
+}
+
+pub fn check_url(url: str, skip_statuses: Vec<u64>) -> CheckResult needs { std.sys.Process } {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return CheckResult { broken: false, status: .None, error: "" }
+    }
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("-o")
+    cmd.args.push("/dev/null")
+    cmd.args.push("-w")
+    cmd.args.push("%{http_code}")
+    cmd.args.push("--max-time")
+    cmd.args.push("10")
+    cmd.args.push(url.clone())
+    cmd.timeout_ns = 15_000_000_000
+    let output = std.sys.Process.run_status(cmd) ?? std.sys.Output {
+        status: .Unknown,
+        stdout: "",
+        stderr: "curl failed",
+    }
+    match output.status {
+        .Code { code: 0 } => {
+            let status = std.num.parse_u64(output.stdout.trim()) ?? 0
+            CheckResult {
+                broken: skip_statuses.contains(status),
+                status: .Some(status),
+                error: "",
+            }
+        },
+        _ => CheckResult { broken: true, status: .None, error: output.stderr.clone() },
+    }
+}
+
+fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Usage: link-checker [path] [options]\n\nOptions:\n  -r, --recursive       Scan directories recursively\n  -i, --ignore-file JSON Ignore rules JSON file\n  -o, --output FILE     Write JSON report to a file\n  -s, --skip-statuses   Comma-separated statuses treated as broken\n  --skip-files          Comma-separated file and directory names to skip\n  -h, --help            Show this help\n")?
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let opts = parse_args(std.os.args())
+        if opts.help {
+            print_usage()?
+            return 0
+        }
+        let skip_statuses = parse_u64_list(opts.skip_statuses) ?? {
+            std.sys.Stdio.eprintln("Invalid --skip-statuses")
+            return 2
+        }
+        let skip_files = parse_str_list(opts.skip_files)
+        let ignore_rules = load_ignore_rules(opts.ignore_file) ?? {
+            std.sys.Stdio.eprintln("Could not load ignore rules")
+            return 2
+        }
+        let files = try { find_markdown_files(opts.path, opts.recursive, skip_files)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Could not scan path")
+                return 2
+            }
+        }
+        let report = Report {
+            files: [],
+            summary: Summary { total_files: 0, total_links: 0, broken_links: 0 },
+        }
+        for path in files {
+            let text = std.sys.Fs.read_text(path) ?? ""
+            let links = extract_links(text)
+            let name = std.path.file_name(path) ?? path.clone()
+            let ignored = ignore_rules.get_cloned(name) ?? []
+            let broken: Vec<BrokenLink> = []
+            for link in links {
+                if ignored.contains(link.url) { continue }
+                let result = check_url(link.url, skip_statuses)
+                if result.broken {
+                    broken.push(BrokenLink {
+                        url: link.url.clone(),
+                        status: result.status,
+                        error: result.error,
+                        link_type: link.link_type.clone(),
+                        text: link.text.clone(),
+                    })
+                }
+            }
+            report.summary.total_files += 1
+            report.summary.total_links += links.len()
+            report.summary.broken_links += broken.len()
+            report.files.push(FileReport { file: path.clone(), broken_links: broken })
+        }
+        let json = std.json.encode_pretty(report)
+        if opts.output.is_empty() {
+            std.sys.Stdio.write_out(json)?
+            std.sys.Stdio.write_out("\n")?
+        } else {
+            std.sys.Fs.write(opts.output, std.bytes.of_str(json))?
+            std.sys.Stdio.eprintln("Output written to ${opts.output}\n")
+        }
+        if report.summary.broken_links > 0 { 1 } else { 0 }
+    }
+}
