@@ -1,0 +1,10 @@
+{
+  "README.md": [
+    "https://example.com/broken",
+    "http://httpstat.us/404"
+  ],
+  "sample.md": [
+    "https://example.com/broken",
+    "https://plain.url.com"
+  ]
+}
