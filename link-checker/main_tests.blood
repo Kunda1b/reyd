@@ -1,0 +1,68 @@
+namespace link_checker
+
+test "parses skip statuses" {
+    let .Some(values) = parse_u64_list("404, 500,502") else { assert false; return }
+    assert values.len() == 3
+    assert values[0] == 404
+    assert values[1] == 500
+    assert values[2] == 502
+    assert parse_u64_list("404,nope") is .None
+}
+
+test "parses skip file names" {
+    let values = parse_str_list("README.md, CHANGELOG.md")
+    assert values.len() == 2
+    assert values[0] == "README.md"
+    assert values[1] == "CHANGELOG.md"
+}
+
+test "cleans URLs" {
+    assert clean_url("  https://example.com). ") == "https://example.com"
+    assert clean_url("<https://example.com>") == "https://example.com"
+}
+
+test "extracts markdown html and plain links" {
+    let links = extract_links("[ok](https://example.com) <a href=\"https://example.org\">x</a> https://plain.example.com")
+    assert links.len() == 3
+    assert links[0].url == "https://example.com"
+    assert links[0].link_type == "markdown"
+    assert links[1].url == "https://example.org"
+    assert links[1].link_type == "html-anchor"
+    assert links[2].url == "https://plain.example.com"
+    assert links[2].link_type == "plain-url"
+}
+
+test "deduplicates links" {
+    let links = extract_links("[one](https://example.com) https://example.com")
+    assert links.len() == 1
+}
+
+test "finds markdown files recursively" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/docs/nested")?
+        std.sys.write_text("/README.md", "# Hi")?
+        std.sys.write_text("/docs/nested/a.md", "[x](https://example.com)")?
+        std.sys.write_text("/docs/nested/a.txt", "not markdown")?
+        let files = find_markdown_files("/", true, parse_str_list(""))?
+        assert files.len() == 2
+    }
+}
+
+test "loads ignore rules" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("ignore.json", "{\"README.md\":[\"https://example.com\"]}")?
+        let .Some(rules) = load_ignore_rules("ignore.json") else { assert false; return }
+        assert rules.contains("README.md")
+        assert rules.get("README.md")?.contains("https://example.com")
+    }
+}
+
+test "encodes a JSON report" {
+    let report = Report {
+        files: [],
+        summary: Summary { total_files: 1, total_links: 2, broken_links: 1 },
+    }
+    let json = std.json.encode_pretty(report)
+    assert json.contains("\"total_files\": 1")
+    assert json.contains("\"broken_links\": 1")
+}
